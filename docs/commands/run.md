@@ -547,6 +547,8 @@ sandal run -lw alpine --ns-net cont:mytestcont1 -- ip addr
 
 :   cp (copy), cp-n (copy if not exist), image (use image), 1.1.1.1;2606:4700:4700::1111 (provide nameservers) (default "cp")
 
+    With `cp` and `cp-n`, if the host has no `/etc/resolv.conf` or it has no `nameserver` line (Android, for example), the container gets Android's `net.dns1`..`net.dns4` properties (read with `/system/bin/getprop`) instead of an empty file, and sandal uses them for its own lookups (image pulls) too. sandal embeds no DNS servers of its own; to choose them, pass them here.
+
 ---
 
 ### `-rm bool`

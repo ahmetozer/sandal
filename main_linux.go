@@ -12,6 +12,7 @@ import (
 	containerguest "github.com/ahmetozer/sandal/pkg/container/guest"
 	"github.com/ahmetozer/sandal/pkg/controller/embedded"
 	"github.com/ahmetozer/sandal/pkg/env"
+	"github.com/ahmetozer/sandal/pkg/lib/dnsfallback"
 	"github.com/ahmetozer/sandal/pkg/vm/guest"
 	"golang.org/x/sys/unix"
 )
@@ -65,6 +66,9 @@ func platformMain() {
 		time.Sleep(50 * time.Millisecond)
 		unix.Reboot(unix.LINUX_REBOOT_CMD_POWER_OFF)
 	} else {
+		// Without /etc/resolv.conf (Android) Go would query localhost; point it
+		// at fallback servers so image pulls can resolve registry names.
+		dnsfallback.InstallIfNeeded()
 		cmd.Main()
 	}
 }

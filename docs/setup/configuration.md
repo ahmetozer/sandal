@@ -120,6 +120,16 @@ See [Dynamic IPv6](dynamic-ipv6.md).
 
 Optional prefix length hint sent in DHCPv6-PD requests (e.g. `60` to ask the server for a `/60`). Only meaningful when `SANDAL_IPV6_MODE=pd`. Empty (the default) sends no hint.
 
+### LOOP_DEVICE_PREFIX
+
+Path prefix of loop device nodes; the loop number is appended. Default `/dev/loop`. On Android set it to `/dev/block/loop`.
+
+When a node is missing, sandal creates it with the device number read from `/sys/block/loopN/dev`, so it is correct even when the minor is not `N` (kernels with `loop.max_part` set).
+
+### LOOP_CONTROL_PATH
+
+Path of the loop control device. Default `/dev/loop-control`, which is also where Android keeps it, so it does not follow `LOOP_DEVICE_PREFIX`.
+
 ### SANDAL_SOCKET
 
 Socket location of the sandal state service.

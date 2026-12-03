@@ -12,6 +12,7 @@ import (
 
 	"github.com/ahmetozer/sandal/pkg/container/config"
 	cmount "github.com/ahmetozer/sandal/pkg/container/mount"
+	"github.com/ahmetozer/sandal/pkg/lib/dnsfallback"
 	"golang.org/x/sys/unix"
 )
 
@@ -39,6 +40,15 @@ func childSysMounts(c *config.Config) error {
 	}
 
 	resolvFile := read("/etc/resolv.conf")
+	if (c.Resolv == "cp" || c.Resolv == "cp-n") && !dnsfallback.HasNameserver(*resolvFile) {
+		// Host has no usable resolv.conf (Android): use Android's net.dnsN
+		// servers instead of an empty file. Read before pivot_root, while the
+		// host's getprop is still reachable.
+		if servers := dnsfallback.Servers(); len(servers) > 0 {
+			fallback := dnsfallback.ResolvConf(servers)
+			resolvFile = &fallback
+		}
+	}
 	hostsFile := read("/etc/hosts")
 
 	oldroot := path.Join(c.RootfsDir, ".old_root")
