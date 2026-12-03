@@ -2910,7 +2910,10 @@ sandal<span class="w"> </span>run<span class="w"> </span>-lw<span class="w"> </s
 <hr />
 <h3 id="-resolv-string"><code>-resolv string</code><a class="headerlink" href="#-resolv-string" title="Permanent link">&para;</a></h3>
 <dl>
-<dd>cp (copy), cp-n (copy if not exist), image (use image), 1.1.1.1;2606:4700:4700::1111 (provide nameservers) (default "cp")</dd>
+<dd>
+<p>cp (copy), cp-n (copy if not exist), image (use image), 1.1.1.1;2606:4700:4700::1111 (provide nameservers) (default "cp")</p>
+<p>With <code>cp</code> and <code>cp-n</code>, if the host has no <code>/etc/resolv.conf</code> or it has no <code>nameserver</code> line (Android, for example), the container gets Android's <code>net.dns1</code>..<code>net.dns4</code> properties (read with <code>/system/bin/getprop</code>) instead of an empty file, and sandal uses them for its own lookups (image pulls) too. sandal embeds no DNS servers of its own; to choose them, pass them here.</p>
+</dd>
 </dl>
 <hr />
 <h3 id="-rm-bool"><code>-rm bool</code><a class="headerlink" href="#-rm-bool" title="Permanent link">&para;</a></h3>

@@ -720,6 +720,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#loop_device_prefix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LOOP_DEVICE_PREFIX
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#loop_control_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LOOP_CONTROL_PATH
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#sandal_socket" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1693,6 +1715,28 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#loop_device_prefix" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LOOP_DEVICE_PREFIX
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#loop_control_path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LOOP_CONTROL_PATH
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#sandal_socket" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1819,6 +1863,11 @@ See <a href="../dynamic-ipv6/">Dynamic IPv6</a>.</p>
 <p>See <a href="../dynamic-ipv6/">Dynamic IPv6</a>.</p>
 <h3 id="sandal_ipv6_pd_hint">SANDAL_IPV6_PD_HINT<a class="headerlink" href="#sandal_ipv6_pd_hint" title="Permanent link">&para;</a></h3>
 <p>Optional prefix length hint sent in DHCPv6-PD requests (e.g. <code>60</code> to ask the server for a <code>/60</code>). Only meaningful when <code>SANDAL_IPV6_MODE=pd</code>. Empty (the default) sends no hint.</p>
+<h3 id="loop_device_prefix">LOOP_DEVICE_PREFIX<a class="headerlink" href="#loop_device_prefix" title="Permanent link">&para;</a></h3>
+<p>Path prefix of loop device nodes; the loop number is appended. Default <code>/dev/loop</code>. On Android set it to <code>/dev/block/loop</code>.</p>
+<p>When a node is missing, sandal creates it with the device number read from <code>/sys/block/loopN/dev</code>, so it is correct even when the minor is not <code>N</code> (kernels with <code>loop.max_part</code> set).</p>
+<h3 id="loop_control_path">LOOP_CONTROL_PATH<a class="headerlink" href="#loop_control_path" title="Permanent link">&para;</a></h3>
+<p>Path of the loop control device. Default <code>/dev/loop-control</code>, which is also where Android keeps it, so it does not follow <code>LOOP_DEVICE_PREFIX</code>.</p>
 <h3 id="sandal_socket">SANDAL_SOCKET<a class="headerlink" href="#sandal_socket" title="Permanent link">&para;</a></h3>
 <p>Socket location of the sandal state service.</p>
 <h3 id="sandal_log_level">SANDAL_LOG_LEVEL<a class="headerlink" href="#sandal_log_level" title="Permanent link">&para;</a></h3>
