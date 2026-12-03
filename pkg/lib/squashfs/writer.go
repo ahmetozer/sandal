@@ -90,14 +90,22 @@ type Writer struct {
 
 	// Hardlink tracking. A regular file whose on-disk nlink > 1 is written
 	// once as an extended file inode; later paths with the same (dev, ino)
-	// reuse that inode number so the data is stored only once.
-	hardlinks map[fileKey]uint32
+	// reuse that inode number so the data is stored only once. Entries are
+	// dropped once nlink paths have been seen; only used during the walk.
+	hardlinks map[fileKey]*hardlinkEntry
 	// inodeNum -> byte offset in inodeRaw of the extended inode's link_count
 	linkCountPos map[uint32]int
 	// inodeNum -> number of directory entries referencing it
 	linkRefs map[uint32]uint32
 
 	dataPos int64
+}
+
+// hardlinkEntry is the inode written for a hardlinked source file and how
+// many of its source paths have been visited so far.
+type hardlinkEntry struct {
+	inodeNum uint32
+	seen     uint64
 }
 
 type fragmentEntry struct {
@@ -161,7 +169,7 @@ func NewWriter(out io.WriteSeeker, opts ...WriterOption) (*Writer, error) {
 		idMap:     make(map[uint32]uint16),
 		inodePos:  make(map[uint32]int),
 
-		hardlinks:    make(map[fileKey]uint32),
+		hardlinks:    make(map[fileKey]*hardlinkEntry),
 		linkCountPos: make(map[uint32]int),
 		linkRefs:     make(map[uint32]uint32),
 	}
@@ -673,18 +681,24 @@ func (w *Writer) processDir(dirPath, rootPath string) (uint32, error) {
 		case info.Mode().IsRegular():
 			key, nlink, hasKey := hardlinkKey(info)
 			if hasKey && nlink > 1 {
-				if inum, seen := w.hardlinks[key]; seen {
+				if e, seen := w.hardlinks[key]; seen {
 					// Another path to an inode already written: reference
 					// the same inode so the data is stored only once.
-					w.linkRefs[inum]++
-					children = append(children, inodeInfo{inum, sqfsTypeFile, name})
+					w.linkRefs[e.inodeNum]++
+					e.seen++
+					if e.seen >= nlink {
+						// All links seen; free the entry. A later path with
+						// this key (wrong nlink) just gets its own inode.
+						delete(w.hardlinks, key)
+					}
+					children = append(children, inodeInfo{e.inodeNum, sqfsTypeFile, name})
 					continue
 				}
 				inum, err := w.buildFileInode(childPath, info, true)
 				if err != nil {
 					return 0, err
 				}
-				w.hardlinks[key] = inum
+				w.hardlinks[key] = &hardlinkEntry{inodeNum: inum, seen: 1}
 				w.linkRefs[inum] = 1
 				children = append(children, inodeInfo{inum, sqfsTypeFile, name})
 				continue

@@ -98,3 +98,142 @@ func TestCopyDirPreservesHardlinks(t *testing.T) {
 		t.Fatalf("countRegularFiles(dst) = %d, want %d (every path counted)", n, len(links)+2)
 	}
 }
+
+// nlinkOverride wraps a FileInfo and reports a different link count, to
+// simulate a filesystem (e.g. overlayfs) that under-reports nlink.
+type nlinkOverride struct {
+	os.FileInfo
+	st syscall.Stat_t
+}
+
+func (n nlinkOverride) Sys() any { return &n.st }
+
+// writeLinkedTree writes body to rels[0] under root and hardlinks every
+// other rel to it.
+func writeLinkedTree(t *testing.T, root string, body []byte, rels ...string) {
+	t.Helper()
+	for i, rel := range rels {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if err := os.WriteFile(p, body, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err := os.Link(filepath.Join(root, rels[0]), p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func copyAll(t *testing.T, src, dst string, rels []string, links map[inodeKey]*linkEntry, wrap func(os.FileInfo) os.FileInfo) {
+	t.Helper()
+	for _, rel := range rels {
+		sp := filepath.Join(src, rel)
+		dp := filepath.Join(dst, rel)
+		if err := os.MkdirAll(filepath.Dir(dp), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Lstat(sp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wrap != nil {
+			info = wrap(info)
+		}
+		if err := copyOrLink(sp, dp, info, links); err != nil {
+			t.Fatalf("copyOrLink %s: %v", rel, err)
+		}
+	}
+}
+
+// TestCopyOrLinkFreesEntryWhenAllLinksSeen: after every path of an inode
+// is handled, its map entry is gone.
+func TestCopyOrLinkFreesEntryWhenAllLinksSeen(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	rels := []string{"bin/busybox", "bin/sh", "sbin/init", "usr/bin/env"}
+	writeLinkedTree(t, src, []byte("payload"), rels...)
+
+	links := map[inodeKey]*linkEntry{}
+	copyAll(t, src, dst, rels, links, nil)
+	if len(links) != 0 {
+		t.Fatalf("links map has %d entries after all links seen, want 0", len(links))
+	}
+	first, nl := inodeOf(t, filepath.Join(dst, rels[0]))
+	if nl != uint64(len(rels)) {
+		t.Fatalf("dst nlink = %d, want %d", nl, len(rels))
+	}
+	for _, rel := range rels[1:] {
+		if ino, _ := inodeOf(t, filepath.Join(dst, rel)); ino != first {
+			t.Fatalf("%s not hardlinked in dst", rel)
+		}
+	}
+}
+
+// TestCopyDirLinkOutsideTree: a link outside the walked tree keeps nlink
+// above the number of paths seen; the in-tree paths are still linked and
+// the entry is kept.
+func TestCopyDirLinkOutsideTree(t *testing.T) {
+	base := t.TempDir()
+	src := filepath.Join(base, "tree")
+	writeLinkedTree(t, base, []byte("outside"), "tree/bin/busybox", "tree/bin/sh", "elsewhere/busybox")
+
+	rels := []string{"bin/busybox", "bin/sh"}
+	links := map[inodeKey]*linkEntry{}
+	copyAll(t, src, t.TempDir(), rels, links, nil)
+	if len(links) != 1 {
+		t.Fatalf("links map has %d entries, want 1 (one link still unseen)", len(links))
+	}
+
+	// Same through copyDir end to end.
+	dst := filepath.Join(t.TempDir(), "out")
+	if err := copyDir(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	a, nl := inodeOf(t, filepath.Join(dst, "bin", "busybox"))
+	b, _ := inodeOf(t, filepath.Join(dst, "bin", "sh"))
+	if a != b || nl != 2 {
+		t.Fatalf("dst inodes %d/%d nlink %d, want one shared inode with nlink 2", a, b, nl)
+	}
+	for _, rel := range rels {
+		got, err := os.ReadFile(filepath.Join(dst, rel))
+		if err != nil || string(got) != "outside" {
+			t.Fatalf("%s: %q %v", rel, got, err)
+		}
+	}
+}
+
+// TestCopyOrLinkUnderReportedNlink: nlink claims 2 but 4 paths share the
+// inode. After the entry is freed the key reappears and is copied and
+// registered again: content stays correct, at worst a duplicate copy.
+func TestCopyOrLinkUnderReportedNlink(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	rels := []string{"a", "b", "c", "d"}
+	writeLinkedTree(t, src, []byte("same-bytes"), rels...)
+
+	links := map[inodeKey]*linkEntry{}
+	copyAll(t, src, dst, rels, links, func(fi os.FileInfo) os.FileInfo {
+		st := *fi.Sys().(*syscall.Stat_t)
+		st.Nlink = 2
+		return nlinkOverride{FileInfo: fi, st: st}
+	})
+	if len(links) != 0 {
+		t.Fatalf("links map has %d entries, want 0", len(links))
+	}
+	for _, rel := range rels {
+		got, err := os.ReadFile(filepath.Join(dst, rel))
+		if err != nil || string(got) != "same-bytes" {
+			t.Fatalf("%s: %q %v", rel, got, err)
+		}
+	}
+	ia, _ := inodeOf(t, filepath.Join(dst, "a"))
+	ib, _ := inodeOf(t, filepath.Join(dst, "b"))
+	ic, _ := inodeOf(t, filepath.Join(dst, "c"))
+	id, _ := inodeOf(t, filepath.Join(dst, "d"))
+	if ia != ib || ic != id || ia == ic {
+		t.Fatalf("inodes a=%d b=%d c=%d d=%d, want {a,b} and {c,d} as two separate link pairs", ia, ib, ic, id)
+	}
+}

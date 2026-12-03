@@ -76,6 +76,9 @@ func TestWriterHardlinksStoredOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			out.Close()
+			if len(w.hardlinks) != 0 {
+				t.Fatalf("w.hardlinks has %d entries after all links seen, want 0", len(w.hardlinks))
+			}
 
 			fi, err := os.Stat(img)
 			if err != nil {
@@ -99,6 +102,86 @@ func TestWriterHardlinksStoredOnce(t *testing.T) {
 			}
 			verifyHardlinksWithUnsquashfs(t, img, rels[:n], payload)
 		})
+	}
+}
+
+// TestWriterHardlinkOutsideTree: the source inode has a third link outside
+// the walked root, so only 2 of its 3 links are seen. The two in-tree paths
+// must still share one inode with link_count 2, and the entry is kept.
+func TestWriterHardlinkOutsideTree(t *testing.T) {
+	base := t.TempDir()
+	src := filepath.Join(base, "tree")
+	for _, d := range []string{filepath.Join(src, "bin"), filepath.Join(base, "elsewhere")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orig := filepath.Join(src, "bin", "busybox")
+	payload := make([]byte, 300<<10)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orig, payload, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []string{filepath.Join(src, "bin", "sh"), filepath.Join(base, "elsewhere", "busybox")} {
+		if err := os.Link(orig, l); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	img := filepath.Join(t.TempDir(), "out.sqfs")
+	out, err := os.Create(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewWriter(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.CreateFromDir(src); err != nil {
+		t.Fatal(err)
+	}
+	out.Close()
+	if len(w.hardlinks) != 1 {
+		t.Fatalf("w.hardlinks has %d entries, want 1 (one link outside the tree)", len(w.hardlinks))
+	}
+	fi, err := os.Stat(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() > int64(len(payload))*5/4 {
+		t.Fatalf("image is %d bytes, want ~%d", fi.Size(), len(payload))
+	}
+	cnt, err := CountRegularFiles(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cnt != 2 {
+		t.Fatalf("CountRegularFiles = %d, want 2 (link_count from in-tree entries)", cnt)
+	}
+	if _, err := exec.LookPath("unsquashfs"); err != nil {
+		t.Skip("unsquashfs not installed; skipping read-back")
+	}
+	dest := filepath.Join(t.TempDir(), "x")
+	if o, err := exec.Command("unsquashfs", "-no-xattrs", "-d", dest, img).CombinedOutput(); err != nil {
+		t.Fatalf("unsquashfs extract: %v\n%s", err, o)
+	}
+	var inos []uint64
+	for _, rel := range []string{"bin/busybox", "bin/sh"} {
+		p := filepath.Join(dest, rel)
+		got, err := os.ReadFile(p)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("%s: content mismatch (%v)", rel, err)
+		}
+		var st syscall.Stat_t
+		if err := syscall.Stat(p, &st); err != nil {
+			t.Fatal(err)
+		}
+		inos = append(inos, uint64(st.Ino))
+	}
+	if inos[0] != inos[1] {
+		t.Fatalf("bin/busybox and bin/sh extracted as separate inodes")
 	}
 }
 

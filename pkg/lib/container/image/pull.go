@@ -330,7 +330,7 @@ func sanitizeRef(ref string) string {
 // once per path, so e.g. busybox's hundreds of applet links stay a single
 // file on disk.
 func copyDir(src, dst string) error {
-	links := make(map[inodeKey]string)
+	links := make(map[inodeKey]*linkEntry)
 	return filepath.Walk(src, func(srcPath string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -367,26 +367,44 @@ func copyDir(src, dst string) error {
 	})
 }
 
+// linkEntry tracks a hardlinked source inode during a copy walk: the first
+// destination path written for it and how many of its paths were handled.
+type linkEntry struct {
+	firstPath string
+	seen      uint64
+}
+
 // copyOrLink copies srcPath to dstPath, unless srcPath is a hardlink to a
 // file already copied during this walk (tracked in links by (dev, ino)), in
 // which case dstPath becomes a hardlink to that earlier copy. Falls back to
 // a plain copy if the link cannot be created.
-func copyOrLink(srcPath, dstPath string, info os.FileInfo, links map[inodeKey]string) error {
+//
+// An entry is dropped once nlink paths have been handled, so the map only
+// holds inodes with links still to come. If a key shows up again after
+// that (e.g. overlayfs reporting a low nlink), it is treated as new: copied
+// and registered again, which costs a duplicate but never wrong content.
+func copyOrLink(srcPath, dstPath string, info os.FileInfo, links map[inodeKey]*linkEntry) error {
 	key, nlink, ok := hardlinkKey(info)
-	if ok && nlink > 1 {
-		if first, seen := links[key]; seen {
-			if err := os.Link(first, dstPath); err == nil {
-				return nil
+	if !ok || nlink <= 1 {
+		return copyFile(srcPath, dstPath, info.Mode())
+	}
+	if e, seen := links[key]; seen {
+		if err := os.Link(e.firstPath, dstPath); err != nil {
+			if err := copyFile(srcPath, dstPath, info.Mode()); err != nil {
+				return err
 			}
-			return copyFile(srcPath, dstPath, info.Mode())
 		}
-		if err := copyFile(srcPath, dstPath, info.Mode()); err != nil {
-			return err
+		e.seen++
+		if e.seen >= nlink {
+			delete(links, key)
 		}
-		links[key] = dstPath
 		return nil
 	}
-	return copyFile(srcPath, dstPath, info.Mode())
+	if err := copyFile(srcPath, dstPath, info.Mode()); err != nil {
+		return err
+	}
+	links[key] = &linkEntry{firstPath: dstPath, seen: 1}
+	return nil
 }
 
 // copyFile copies a single file.

@@ -283,7 +283,7 @@ func mergeLayerDirs(layerDirs []string, outDir string) error {
 // outDir, processing overlayfs-format whiteouts (char device 0/0 and
 // trusted.overlay.opaque xattr).
 func applyLayerDir(layerDir, outDir string) error {
-	links := make(map[inodeKey]string)
+	links := make(map[inodeKey]*linkEntry)
 	return filepath.Walk(layerDir, func(srcPath string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
