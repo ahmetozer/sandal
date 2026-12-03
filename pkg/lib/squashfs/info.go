@@ -44,11 +44,13 @@ func (header SquashfsHeader) Print() error {
 }
 
 // CountRegularFiles walks a squashfs file's inode table and returns the
-// number of type-2 (regular file) inodes. Used to validate a freshly
-// written image against the source directory before caching it.
+// number of regular-file paths: each basic file inode (type 2) counts once
+// and each extended file inode (type 9, used for hardlinks) counts its
+// link_count. Used to validate a freshly written image against the source
+// directory (which counts every hardlink path) before caching it.
 //
 // Only supports inode types emitted by our own writer (basic dir,
-// basic file, basic symlink, extended dir). On an unknown type the
+// basic file, basic symlink, extended dir, extended file). On an unknown type the
 // walker stops early and returns the count so far plus an error.
 func CountRegularFiles(path string) (int, error) {
 	f, err := os.Open(path)
@@ -116,8 +118,11 @@ func CountRegularFiles(path string) (int, error) {
 		if !ok {
 			return count, fmt.Errorf("unknown inode type %d at offset %d", itype, i)
 		}
-		if itype == 2 {
+		switch itype {
+		case 2:
 			count++
+		case 9:
+			count += int(binary.LittleEndian.Uint32(buf[i+40:]))
 		}
 		i += sz
 	}
@@ -125,7 +130,7 @@ func CountRegularFiles(path string) (int, error) {
 }
 
 // inodeSize returns the on-disk size of the inode starting at buf[0:]
-// for the inode types our writer emits (1, 2, 3, 8).
+// for the inode types our writer emits (1, 2, 3, 8, 9).
 func inodeSize(itype uint16, buf []byte, blockSize int) (int, bool) {
 	switch itype {
 	case 1: // basic dir
@@ -145,6 +150,17 @@ func inodeSize(itype uint16, buf []byte, blockSize int) (int, bool) {
 		return 24 + int(targetLen), true
 	case 8: // extended dir
 		return 40, true
+	case 9: // extended file: 56-byte fixed header + 4 bytes per data block
+		if len(buf) < 56 {
+			return 0, false
+		}
+		fileSize := binary.LittleEndian.Uint64(buf[24:])
+		fragIdx := binary.LittleEndian.Uint32(buf[44:])
+		nBlocks := fileSize / uint64(blockSize)
+		if fragIdx == 0xFFFFFFFF && fileSize%uint64(blockSize) != 0 {
+			nBlocks++
+		}
+		return 56 + 4*int(nBlocks), true
 	}
 	return 0, false
 }

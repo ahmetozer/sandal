@@ -33,6 +33,7 @@ const (
 	sqfsTypeFile    = 2
 	sqfsTypeSymlink = 3
 	sqfsTypeLDir    = 8 // Extended directory inode (file_size is uint32)
+	sqfsTypeLReg    = 9 // Extended file inode (carries link_count, used for hardlinks)
 )
 
 // Superblock flags
@@ -87,6 +88,15 @@ type Writer struct {
 	// silently drop entries.
 	listDir func(dirPath string) ([]string, error)
 
+	// Hardlink tracking. A regular file whose on-disk nlink > 1 is written
+	// once as an extended file inode; later paths with the same (dev, ino)
+	// reuse that inode number so the data is stored only once.
+	hardlinks map[fileKey]uint32
+	// inodeNum -> byte offset in inodeRaw of the extended inode's link_count
+	linkCountPos map[uint32]int
+	// inodeNum -> number of directory entries referencing it
+	linkRefs map[uint32]uint32
+
 	dataPos int64
 }
 
@@ -97,8 +107,8 @@ type fragmentEntry struct {
 
 // dirEntryFixup: patch a dir entry header's "start" field (inode block offset)
 type dirEntryFixup struct {
-	dirRawOffset   int    // position in dirRaw of the u32 "start" field in dir header
-	firstInodeNum  uint32 // inode number of first child (to compute block offset)
+	dirRawOffset  int    // position in dirRaw of the u32 "start" field in dir header
+	firstInodeNum uint32 // inode number of first child (to compute block offset)
 }
 
 // dirInodeFixup: patch a dir inode's block_index and block_offset fields
@@ -150,6 +160,10 @@ func NewWriter(out io.WriteSeeker, opts ...WriterOption) (*Writer, error) {
 		nextInode: 1,
 		idMap:     make(map[uint32]uint16),
 		inodePos:  make(map[uint32]int),
+
+		hardlinks:    make(map[fileKey]uint32),
+		linkCountPos: make(map[uint32]int),
+		linkRefs:     make(map[uint32]uint32),
 	}
 	for _, opt := range opts {
 		opt(w)
@@ -475,6 +489,13 @@ func (w *Writer) build(rootPath string) error {
 	inodeData := w.inodeRaw.Bytes()
 	dirData := w.dirRaw.Bytes()
 
+	// Set each hardlinked inode's link_count to the number of directory
+	// entries that actually reference it (path filters or a partial path
+	// list may include fewer links than the source nlink).
+	for inum, off := range w.linkCountPos {
+		binary.LittleEndian.PutUint32(inodeData[off:], w.linkRefs[inum])
+	}
+
 	// Phase 2: Resolve the circular dependency between inode and directory
 	// table positions.  Directory entries store byte offsets into the
 	// inode table, and directory inodes store byte offsets into the
@@ -650,7 +671,25 @@ func (w *Writer) processDir(dirPath, rootPath string) (uint32, error) {
 			children = append(children, inodeInfo{childInum, sqfsTypeDir, name})
 
 		case info.Mode().IsRegular():
-			inum, err := w.buildFileInode(childPath, info)
+			key, nlink, hasKey := hardlinkKey(info)
+			if hasKey && nlink > 1 {
+				if inum, seen := w.hardlinks[key]; seen {
+					// Another path to an inode already written: reference
+					// the same inode so the data is stored only once.
+					w.linkRefs[inum]++
+					children = append(children, inodeInfo{inum, sqfsTypeFile, name})
+					continue
+				}
+				inum, err := w.buildFileInode(childPath, info, true)
+				if err != nil {
+					return 0, err
+				}
+				w.hardlinks[key] = inum
+				w.linkRefs[inum] = 1
+				children = append(children, inodeInfo{inum, sqfsTypeFile, name})
+				continue
+			}
+			inum, err := w.buildFileInode(childPath, info, false)
 			if err != nil {
 				return 0, err
 			}
@@ -693,6 +732,13 @@ func (w *Writer) buildDirEntries(children []inodeInfo) (int, uint32) {
 		for groupEnd < len(children) && groupEnd-groupStart < 256 {
 			childBlock := w.inodePos[children[groupEnd].inodeNum] / metadataBlockSize
 			if childBlock != firstBlock {
+				break
+			}
+			// inode_number is stored as an int16 delta from the header's
+			// base. Hardlinked entries can point far back, so start a new
+			// group when the delta would overflow.
+			delta := int64(children[groupEnd].inodeNum) - int64(firstChild.inodeNum)
+			if delta < -32768 || delta > 32767 {
 				break
 			}
 			groupEnd++
@@ -805,11 +851,11 @@ func (w *Writer) buildDirInode(info fs.FileInfo, children []inodeInfo, dirRawPos
 
 		blockIndexOffset := w.inodeRaw.Len() + buf.Len()
 
-		binary.Write(&buf, binary.LittleEndian, uint32(0))               // block_index (PLACEHOLDER)
-		binary.Write(&buf, binary.LittleEndian, uint32(1))               // parent_inode
-		binary.Write(&buf, binary.LittleEndian, uint16(0))               // i_count (no index)
-		binary.Write(&buf, binary.LittleEndian, uint16(0))               // block_offset (PLACEHOLDER)
-		binary.Write(&buf, binary.LittleEndian, uint32(0))               // xattr_idx (none)
+		binary.Write(&buf, binary.LittleEndian, uint32(0)) // block_index (PLACEHOLDER)
+		binary.Write(&buf, binary.LittleEndian, uint32(1)) // parent_inode
+		binary.Write(&buf, binary.LittleEndian, uint16(0)) // i_count (no index)
+		binary.Write(&buf, binary.LittleEndian, uint16(0)) // block_offset (PLACEHOLDER)
+		binary.Write(&buf, binary.LittleEndian, uint32(0)) // xattr_idx (none)
 
 		w.appendInode(inodeNum, buf.Bytes())
 
@@ -824,8 +870,11 @@ func (w *Writer) buildDirInode(info fs.FileInfo, children []inodeInfo, dirRawPos
 	return inodeNum
 }
 
-// buildFileInode creates a basic file inode (type 2).
-func (w *Writer) buildFileInode(path string, info fs.FileInfo) (uint32, error) {
+// buildFileInode creates a basic file inode (type 2), or an extended file
+// inode (type 9) when extended is true. Extended inodes carry a link_count,
+// which is recorded in linkCountPos and patched in build() once every
+// directory entry referencing the inode is known.
+func (w *Writer) buildFileInode(path string, info fs.FileInfo, extended bool) (uint32, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, err
@@ -842,16 +891,31 @@ func (w *Writer) buildFileInode(path string, info fs.FileInfo) (uint32, error) {
 	gid := w.lookupID(0)
 
 	var buf bytes.Buffer
-	binary.Write(&buf, binary.LittleEndian, uint16(sqfsTypeFile))
+	itype := uint16(sqfsTypeFile)
+	if extended {
+		itype = sqfsTypeLReg
+	}
+	binary.Write(&buf, binary.LittleEndian, itype)
 	binary.Write(&buf, binary.LittleEndian, unixMode(info.Mode()))
 	binary.Write(&buf, binary.LittleEndian, uid)
 	binary.Write(&buf, binary.LittleEndian, gid)
 	binary.Write(&buf, binary.LittleEndian, uint32(info.ModTime().Unix()))
 	binary.Write(&buf, binary.LittleEndian, inodeNum)
-	binary.Write(&buf, binary.LittleEndian, startBlock)
-	binary.Write(&buf, binary.LittleEndian, fragIdx)
-	binary.Write(&buf, binary.LittleEndian, fragOff)
-	binary.Write(&buf, binary.LittleEndian, uint32(info.Size()))
+	if extended {
+		binary.Write(&buf, binary.LittleEndian, uint64(startBlock))  // blocks_start
+		binary.Write(&buf, binary.LittleEndian, uint64(info.Size())) // file_size
+		binary.Write(&buf, binary.LittleEndian, uint64(0))           // sparse
+		w.linkCountPos[inodeNum] = w.inodeRaw.Len() + buf.Len()
+		binary.Write(&buf, binary.LittleEndian, uint32(1))          // link_count (patched in build)
+		binary.Write(&buf, binary.LittleEndian, fragIdx)            // frag_index
+		binary.Write(&buf, binary.LittleEndian, fragOff)            // block_offset
+		binary.Write(&buf, binary.LittleEndian, uint32(0xFFFFFFFF)) // xattr_idx (none)
+	} else {
+		binary.Write(&buf, binary.LittleEndian, startBlock)
+		binary.Write(&buf, binary.LittleEndian, fragIdx)
+		binary.Write(&buf, binary.LittleEndian, fragOff)
+		binary.Write(&buf, binary.LittleEndian, uint32(info.Size()))
+	}
 	for _, bs := range blockSizes {
 		binary.Write(&buf, binary.LittleEndian, bs)
 	}

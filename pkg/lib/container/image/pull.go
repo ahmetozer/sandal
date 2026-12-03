@@ -325,9 +325,12 @@ func sanitizeRef(ref string) string {
 	return fmt.Sprintf("%s_%x", safe, h[:8])
 }
 
-
-// copyDir recursively copies a directory tree.
+// copyDir recursively copies a directory tree. Hardlinked regular files
+// (nlink > 1) are recreated as hardlinks in dst instead of being copied
+// once per path, so e.g. busybox's hundreds of applet links stay a single
+// file on disk.
 func copyDir(src, dst string) error {
+	links := make(map[inodeKey]string)
 	return filepath.Walk(src, func(srcPath string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -360,8 +363,30 @@ func copyDir(src, dst string) error {
 			return nil
 		}
 
-		return copyFile(srcPath, dstPath, info.Mode())
+		return copyOrLink(srcPath, dstPath, info, links)
 	})
+}
+
+// copyOrLink copies srcPath to dstPath, unless srcPath is a hardlink to a
+// file already copied during this walk (tracked in links by (dev, ino)), in
+// which case dstPath becomes a hardlink to that earlier copy. Falls back to
+// a plain copy if the link cannot be created.
+func copyOrLink(srcPath, dstPath string, info os.FileInfo, links map[inodeKey]string) error {
+	key, nlink, ok := hardlinkKey(info)
+	if ok && nlink > 1 {
+		if first, seen := links[key]; seen {
+			if err := os.Link(first, dstPath); err == nil {
+				return nil
+			}
+			return copyFile(srcPath, dstPath, info.Mode())
+		}
+		if err := copyFile(srcPath, dstPath, info.Mode()); err != nil {
+			return err
+		}
+		links[key] = dstPath
+		return nil
+	}
+	return copyFile(srcPath, dstPath, info.Mode())
 }
 
 // copyFile copies a single file.
@@ -405,14 +430,22 @@ func removeDirectoryContents(dir string) error {
 }
 
 // dirSize returns the total size of regular files in a directory tree.
-// It only calls Lstat, so no file data is read.
+// Hardlinked files are counted once per (dev, ino). It only calls Lstat,
+// so no file data is read.
 func dirSize(path string) (int64, error) {
 	var total int64
+	seen := make(map[inodeKey]struct{})
 	err := filepath.Walk(path, func(_ string, info os.FileInfo, err error) error {
 		if err != nil {
 			return nil
 		}
 		if info.Mode().IsRegular() {
+			if key, nlink, ok := hardlinkKey(info); ok && nlink > 1 {
+				if _, dup := seen[key]; dup {
+					return nil
+				}
+				seen[key] = struct{}{}
+			}
 			total += info.Size()
 		}
 		return nil
