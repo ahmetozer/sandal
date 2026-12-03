@@ -27,3 +27,25 @@ func TestParseBackingFile(t *testing.T) {
 		}
 	}
 }
+
+func TestParseDevNumber(t *testing.T) {
+	cases := []struct {
+		in        string
+		maj, min  uint32
+		wantError bool
+	}{
+		{"7:27\n", 7, 27, false},
+		{"7:216", 7, 216, false},
+		{"259:3", 259, 3, false},
+		{"", 0, 0, true},
+		{"7", 0, 0, true},
+		{"x:1", 0, 0, true},
+		{"7:y", 0, 0, true},
+	}
+	for _, tc := range cases {
+		maj, min, err := parseDevNumber(tc.in)
+		if (err != nil) != tc.wantError || maj != tc.maj || min != tc.min {
+			t.Errorf("parseDevNumber(%q) = (%d,%d,%v), want (%d,%d,err=%v)", tc.in, maj, min, err, tc.maj, tc.min, tc.wantError)
+		}
+	}
+}

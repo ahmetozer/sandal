@@ -49,7 +49,7 @@ func createResolv(c *config.Config, d *[]byte) error {
 		os.Remove("/etc/resolv.conf")
 	}
 
-	if strings.Contains(".", c.Resolv) || strings.Contains(":", c.Resolv) {
+	if strings.Contains(c.Resolv, ".") || strings.Contains(c.Resolv, ":") {
 		*d = nil
 		nameServers := strings.Split(c.Resolv, ";")
 
