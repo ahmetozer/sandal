@@ -283,6 +283,7 @@ func mergeLayerDirs(layerDirs []string, outDir string) error {
 // outDir, processing overlayfs-format whiteouts (char device 0/0 and
 // trusted.overlay.opaque xattr).
 func applyLayerDir(layerDir, outDir string) error {
+	links := make(map[inodeKey]*linkEntry)
 	return filepath.Walk(layerDir, func(srcPath string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -349,7 +350,7 @@ func applyLayerDir(layerDir, outDir string) error {
 			return fmt.Errorf("mkdir %s: %w", filepath.Dir(dst), err)
 		}
 		os.Remove(dst)
-		if err := copyFile(srcPath, dst, info.Mode()); err != nil {
+		if err := copyOrLink(srcPath, dst, info, links); err != nil {
 			return fmt.Errorf("copy %s -> %s: %w", srcPath, dst, err)
 		}
 		return nil
