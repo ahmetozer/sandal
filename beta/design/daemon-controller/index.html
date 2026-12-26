@@ -1500,6 +1500,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#read-only-state-directory" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Read-only State Directory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#virtiofs-state-isolation" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1596,7 +1607,8 @@
   |     Listen on Unix socket: /var/run/sandal/sandal.sock
   |
   +-- Restore startup containers:
-  |     For each config in /var/lib/sandal/state/ with Startup=true:
+  |     For each config in /var/lib/sandal/state/ (or a newer copy in
+  |     /var/run/sandal/unsaved/) with Startup=true:
   |       Verify process is running
   |       If dead: restart container
   |
@@ -1820,6 +1832,12 @@ and keep running, so a daemon restart (an upgrade) never kills them:
 <span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="o">&amp;</span><span class="nx">cfg</span><span class="p">,</span><span class="w"> </span><span class="kc">nil</span>
 <span class="p">}</span>
 </code></pre></div>
+<h4 id="read-only-state-directory">Read-only State Directory<a class="headerlink" href="#read-only-state-directory" title="Permanent link">&para;</a></h4>
+<p>When the state file cannot be written (for example on a read-only disk), the daemon keeps working from memory and writes the same JSON to its runtime directory, normally a tmpfs:</p>
+<div class="highlight"><pre><span></span><code>/var/run/sandal/unsaved/&lt;container-name&gt;.json
+</code></pre></div>
+<p>A restarted daemon, or a CLI command without a daemon, reads both directories and uses the record with the higher <code>Generation</code>. So the daemon still finds a container it started while the disk was read-only, instead of starting a second copy.</p>
+<p>The copy is removed by the next save that reaches the state directory, or together with the state file.</p>
 <h4 id="virtiofs-state-isolation">VirtioFS State Isolation<a class="headerlink" href="#virtiofs-state-isolation" title="Permanent link">&para;</a></h4>
 <p>The state directory (<code>/var/lib/sandal/state/</code>) is a subdirectory of the sandal library dir, which is shared into VM guests via VirtioFS. Without protection, <code>SetContainer()</code> calls from the container runtime inside the VM would write "ghost" state files through VirtioFS, creating duplicate container entries visible from the host.</p>
 <p>After <code>VMInit()</code>, <code>main_linux.go</code> redirects the state directory to a local tmpfs path (<code>/tmp/sandal-state</code>) using <code>env.SetDefault()</code>. This allows the container runtime to write config files (needed by child processes) without leaking state to the host. The <code>env.SetDefault()</code> function updates both the Go variable and the defaults list used for child process environment propagation.</p>
