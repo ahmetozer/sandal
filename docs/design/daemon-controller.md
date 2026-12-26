@@ -33,7 +33,8 @@ cmdDaemon()
   |     Listen on Unix socket: /var/run/sandal/sandal.sock
   |
   +-- Restore startup containers:
-  |     For each config in /var/lib/sandal/state/ with Startup=true:
+  |     For each config in /var/lib/sandal/state/ (or a newer copy in
+  |     /var/run/sandal/unsaved/) with Startup=true:
   |       Verify process is running
   |       If dead: restart container
   |
@@ -289,6 +290,18 @@ func GetContainer(name string) (*config.Config, error) {
     return &cfg, nil
 }
 ```
+
+#### Read-only State Directory
+
+When the state file cannot be written (for example on a read-only disk), the daemon keeps working from memory and writes the same JSON to its runtime directory, normally a tmpfs:
+
+```
+/var/run/sandal/unsaved/<container-name>.json
+```
+
+A restarted daemon, or a CLI command without a daemon, reads both directories and uses the record with the higher `Generation`. So the daemon still finds a container it started while the disk was read-only, instead of starting a second copy.
+
+The copy is removed by the next save that reaches the state directory, or together with the state file.
 
 #### VirtioFS State Isolation
 

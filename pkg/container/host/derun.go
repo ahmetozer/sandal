@@ -158,6 +158,7 @@ func DeRunContainer(c *config.Config) {
 			removeAll(c.ChangeDir + ".img") // VM disk image for change dir
 		}
 		removeAll(c.ConfigFileLoc())
+		controller.DeleteContainer(c.Name) // after the file: also drops its unsaved copy
 	}
 
 }

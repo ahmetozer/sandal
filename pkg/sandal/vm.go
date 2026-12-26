@@ -27,14 +27,12 @@ type SocketMount struct {
 	GuestPath string
 }
 
-// RemoveVMState removes a -rm VM container after its VM exits: the
-// in-memory record, the change dir and its .img on the host, and the state
-// file last. controller.DeleteContainer alone only drops the entry from
+// RemoveVMState removes a -rm VM container after its VM exits: the change
+// dir and its .img on the host, the state file, and the in-memory record
+// last. controller.DeleteContainer alone only drops the entry from
 // this process; the daemon follows the deleted state file. RootfsDir is
 // inside the guest and never exists on the host.
 func RemoveVMState(c *config.Config) {
-	controller.DeleteContainer(c.Name)
-
 	removeAll := func(name string) {
 		if name == "" {
 			return
@@ -59,6 +57,7 @@ func RemoveVMState(c *config.Config) {
 	}
 	removeAll(console.Dir(c.Name))
 	removeAll(c.ConfigFileLoc())
+	controller.DeleteContainer(c.Name) // after the file: also drops its unsaved copy
 }
 
 // kernelLogLevel maps the current slog level to a Linux kernel loglevel string.

@@ -44,6 +44,12 @@ func ConfigFileLoc(name string) string {
 	return path.Join(env.BaseStateDir, name+".json")
 }
 
+// UnsavedDir holds the daemon's copies of records whose state file could not
+// be written (read-only disk). RunDir is normally a tmpfs.
+func UnsavedDir() string { return path.Join(env.RunDir, "unsaved") }
+
+func UnsavedFileLoc(name string) string { return path.Join(UnsavedDir(), name+".json") }
+
 // IsStateTempFile reports whether base is a temporary file written by
 // setContainerByDisk before it is renamed over "<name>.json".
 func IsStateTempFile(base string) bool {
