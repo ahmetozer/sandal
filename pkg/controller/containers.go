@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path"
+	"slices"
 	"sync"
 
 	"github.com/ahmetozer/sandal/pkg/container/config"
@@ -80,19 +81,38 @@ func containersFromServer() ([]*config.Config, error) {
 	return confs, nil
 }
 
+// containersFromDir reads the state files, and in place of an older one the
+// copy the daemon kept because it could not write the file.
 func containersFromDir() ([]*config.Config, error) {
+	confs, err := readStateDir(env.BaseStateDir)
+	if _, serr := os.Stat(config.UnsavedDir()); serr != nil {
+		return confs, err // usual case; do not create the dir by reading it
+	}
+	unsaved, _ := readStateDir(config.UnsavedDir())
+	for _, u := range unsaved {
+		i := slices.IndexFunc(confs, func(c *config.Config) bool { return c.Name == u.Name })
+		if i < 0 {
+			confs = append(confs, u)
+		} else if u.Generation > confs[i].Generation {
+			confs[i] = u
+		}
+	}
+	return confs, err
+}
+
+func readStateDir(dir string) ([]*config.Config, error) {
 	var confs []*config.Config
 	StateDirCreate := false
 	// Create statedir for ready to allocation and query
 CreateStateDir:
-	entries, err := os.ReadDir(env.BaseStateDir)
+	entries, err := os.ReadDir(dir)
 	slog.Debug("containersFromDir", slog.Any("entries", entries), slog.Any("err", err))
 	if err != nil {
 		if os.IsNotExist(err) {
 			if StateDirCreate {
 				return nil, fmt.Errorf("there is no config exist")
 			} else {
-				os.MkdirAll(env.BaseStateDir, 0o0755)
+				os.MkdirAll(dir, 0o0755)
 				StateDirCreate = true
 				goto CreateStateDir
 			}
@@ -107,7 +127,7 @@ CreateStateDir:
 			continue
 		}
 		if !e.IsDir() {
-			filepath := path.Join(env.BaseStateDir, e.Name())
+			filepath := path.Join(dir, e.Name())
 			c, err := LoadFile(filepath)
 			if err == nil {
 				confs = append(confs, c)

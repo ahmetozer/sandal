@@ -98,6 +98,12 @@ func setContainerByMemory(c *config.Config) error {
 	if !bytes.Equal(diskBytes, cJSON) {
 		if err := writeContainerFile(clone.ConfigFileLoc(), cJSON); err != nil {
 			slog.Warn("setContainerByMemory", slog.String("cont", c.Name), slog.Any("error", err))
+			// Memory is lost with this process: keep a copy for the next daemon.
+			if err := writeContainerFile(config.UnsavedFileLoc(c.Name), cJSON); err != nil {
+				slog.Warn("setContainerByMemory", slog.String("cont", c.Name), slog.Any("error", err))
+			}
+		} else {
+			os.Remove(config.UnsavedFileLoc(c.Name))
 		}
 	}
 
@@ -166,7 +172,11 @@ func setContainerByDisk(c *config.Config) error {
 	defer containerListMu.Unlock()
 	diskBytes, _ := os.ReadFile(c.ConfigFileLoc())
 	c.Generation = max(c.Generation, fileGeneration(diskBytes)) + 1
-	return writeContainerFile(c.ConfigFileLoc(), c.Json())
+	if err := writeContainerFile(c.ConfigFileLoc(), c.Json()); err != nil {
+		return err
+	}
+	os.Remove(config.UnsavedFileLoc(c.Name))
+	return nil
 }
 
 // fileGeneration returns the generation recorded in a state file's bytes,

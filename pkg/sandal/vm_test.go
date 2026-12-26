@@ -71,6 +71,34 @@ func TestRemoveVMState(t *testing.T) {
 	RemoveVMState(c)
 }
 
+// The daemon's copy of a record it could not write goes too, also when there
+// never was a state file.
+func TestRemoveVMStateDropsUnsavedCopy(t *testing.T) {
+	for _, hasFile := range []bool{true, false} {
+		withVMStateEnv(t)
+		c := &config.Config{Name: "t3"}
+		files := []string{config.UnsavedFileLoc(c.Name)}
+		if hasFile {
+			files = append(files, c.ConfigFileLoc())
+		}
+		if err := os.MkdirAll(config.UnsavedDir(), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if err := os.WriteFile(f, c.Json(), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		RemoveVMState(c)
+		for _, f := range files {
+			if exists(t, f) {
+				t.Errorf("state file %v: %s still exists", hasFile, f)
+			}
+		}
+	}
+}
+
 func TestRemoveVMStateOutsideSandalArea(t *testing.T) {
 	withVMStateEnv(t)
 	outside := filepath.Join(t.TempDir(), "keep")

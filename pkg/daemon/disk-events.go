@@ -131,10 +131,10 @@ func (d DaemonConfig) superviseDiskEvents() {
 //   - ADD: a state file with no in-memory entry is a create the watcher missed;
 //     load it so the container is tracked (and recoverable).
 //
-// SetContainer writes memory and disk together, and LoadFromDisk only adds an
-// entry whose file exists, so an entry can only be in memory if its file was
-// written — therefore "in memory but no file" reliably means removed, with no
-// lock check required.
+// SetContainer writes memory together with the state file, or with its copy
+// in UnsavedDir when the disk is read-only, and LoadFromDisk only adds an entry
+// whose file exists. So "in memory but neither file" reliably means removed,
+// with no lock check required.
 func reconcileState() {
 	mem, err := controller.Containers()
 	if err != nil {
@@ -160,7 +160,7 @@ func reconcileState() {
 	inMem := make(map[string]bool, len(mem))
 	for _, c := range mem {
 		inMem[c.Name] = true
-		if !onDisk[c.Name] {
+		if _, err := os.Stat(config.UnsavedFileLoc(c.Name)); err != nil && !onDisk[c.Name] {
 			slog.Info("reconcile", slog.String("action", "drop"), slog.String("cont", c.Name), slog.String("reason", "state file removed"))
 			controller.DeleteContainer(c.Name)
 		}
